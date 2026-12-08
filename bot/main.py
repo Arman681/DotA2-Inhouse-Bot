@@ -21,7 +21,8 @@ from discord.ext import commands, tasks
 from dotenv import load_dotenv
 from firebase_admin import firestore
 import bot.storage.firebase_setup  # ensures Firebase is initialized before anything else
-from bot.commands.commands import attach_commands
+from bot.commands.commands import STORE_ITEM_ORDER, attach_commands
+from bot.commands.slash import FeederBot, attach_slash_commands
 from bot.services.guild_config_service import (
     configure_guild_config,
     delete_deflated_mmr,
@@ -117,6 +118,7 @@ from bot.services.betting_manager import (
     MARKET_FIRST_TOWER,
     MARKET_FIRST_TO_10,
     MARKET_MATCH_WINNER,
+    MARKET_DEFINITIONS,
     MARKET_ORDER,
     MARKET_DURATION_35,
     MARKET_TOTAL_KILLS_50,
@@ -254,7 +256,7 @@ async def resolve_command_prefix(bot, message):
         return load_guild_prefix(message.guild.id)
     return "!"  # fallback default for DMs
 
-bot = commands.Bot(command_prefix=resolve_command_prefix, intents=intents, help_command=None)
+bot = FeederBot(command_prefix=resolve_command_prefix, intents=intents, help_command=None)
 rsvp_manager = RsvpManager(
     bot=bot,
     db=db,
@@ -1603,6 +1605,11 @@ deps = {
 }
 set_cancel_callback(handle_immortal_draft_cancel)
 attach_commands(bot, deps)
+attach_slash_commands(
+    bot,
+    markets=[MARKET_DEFINITIONS[key] for key in MARKET_ORDER],
+    store_items=[get_store_item_info(key)["display_name"] for key in STORE_ITEM_ORDER],
+)
 
 if __name__ == "__main__":
     try:

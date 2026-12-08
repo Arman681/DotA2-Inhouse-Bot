@@ -8,6 +8,19 @@ import re
 import shlex
 from discord.ext import commands
 
+STORE_ITEM_ORDER = ["dd_tokens", "match_mute_feeder", "role_vip_feeder", "role_custom_role"]
+
+
+def parse_discord_user_id(value: str):
+    token = str(value or "").strip()
+    mention = re.fullmatch(r"<@!?([0-9]{1,20})>", token)
+    if mention:
+        return int(mention.group(1))
+    if re.fullmatch(r"[0-9]{1,20}", token):
+        return int(token)
+    return None
+
+
 def attach_commands(bot, deps):
     # ---- pull in all helpers/state exposed by the main bot entrypoint ----
     # Checks / auth
@@ -180,13 +193,6 @@ def attach_commands(bot, deps):
             if item_key:
                 return item_key, " ".join(tokens[end:]).strip()
         return None, ""
-
-    STORE_ITEM_ORDER = [
-        "dd_tokens",
-        "match_mute_feeder",
-        "role_vip_feeder",
-        "role_custom_role",
-    ]
 
     def get_store_item_key_by_index(item_index: int):
         if 1 <= item_index <= len(STORE_ITEM_ORDER):
@@ -1372,7 +1378,13 @@ def attach_commands(bot, deps):
                 await previous_message.delete()
             except Exception:
                 pass
-        message = await ctx.reply(embed=build_bets_embed(ctx.guild, match_id))
+        embed = build_bets_embed(ctx.guild, match_id)
+        if ctx.interaction:
+            # Market cards can keep updating beyond an interaction token's lifetime.
+            message = await ctx.channel.send(embed=embed)
+            await ctx.reply(f"[View the betting markets]({message.jump_url})")
+        else:
+            message = await ctx.reply(embed=embed)
         bets_embed_messages[guild_id] = message
         if betting_markets_have_open_status(guild_id, match_id):
             bets_refresh_tasks[guild_id] = asyncio.create_task(
@@ -1703,12 +1715,7 @@ def attach_commands(bot, deps):
             if len(tokens) != 2:
                 await ctx.reply(usage)
                 return
-            target_member = ctx.message.mentions[0] if len(ctx.message.mentions) == 1 else None
-            if target_member is None:
-                target_match = re.fullmatch(r"<@!?(\d+)>|(\d+)", tokens[1])
-                if target_match:
-                    target_id = target_match.group(1) or target_match.group(2)
-                    target_member = ctx.guild.get_member(int(target_id))
+            target_member = await resolve_guild_member(ctx, tokens[1])
             if target_member is None:
                 await ctx.reply(f"{usage}\nPlease mention a server member to mute.")
                 return
@@ -2054,20 +2061,11 @@ def attach_commands(bot, deps):
             await ctx.reply("An unexpected error occurred while fetching preferred roles.")
             raise error
 
-    def parse_discord_user_id(value: str):
-        token = str(value or "").strip()
-        mention = re.fullmatch(r"<@!?(\d+)>", token)
-        if mention:
-            return int(mention.group(1))
-        if token.isdigit():
-            return int(token)
-        return None
-
     async def resolve_guild_member(ctx, value: str):
         user_id = parse_discord_user_id(value)
         if user_id is None:
             return None
-        member = ctx.guild.get_member(user_id)
+        member = ctx.guild.get_member(user_id) or discord.utils.get(ctx.message.mentions, id=user_id)
         if member is not None:
             return member
         try:
@@ -2859,6 +2857,8 @@ def attach_commands(bot, deps):
         await message.add_reaction("👎")
         if len(lobby_players[guild_id]) == 10:
             await message.add_reaction("🚀")
+        if ctx.interaction:
+            await ctx.reply(f"[View the lobby]({message.jump_url})")
     @lobby_cmd.error
     async def lobby_cmd_error(ctx, error):
         if isinstance(error, commands.CheckFailure):
@@ -2894,6 +2894,8 @@ def attach_commands(bot, deps):
         save_lobby_players(guild_id, lobby_players[guild_id])
         await message.add_reaction("👍")
         await message.add_reaction("👎")
+        if ctx.interaction:
+            await ctx.reply(f"[View the new lobby]({message.jump_url})")
     @reset.error
     async def reset_error(ctx, error):
         if isinstance(error, commands.CheckFailure):
@@ -2924,6 +2926,8 @@ def attach_commands(bot, deps):
         embed = await format_live_match_embed(match, ctx.guild)
         new_msg = await channel.send(embed=embed)
         live_embed_messages[guild_id] = new_msg
+        if ctx.interaction:
+            await ctx.reply(f"[View the live scoreboard]({new_msg.jump_url})")
     @livematch_cmd.error
     async def livematch_cmd_error(ctx, error):
         if isinstance(error, commands.CommandOnCooldown):
@@ -2957,7 +2961,7 @@ def attach_commands(bot, deps):
         if mmr < 0 or mmr > 20000:
             await ctx.reply("Invalid MMR value. Please provide a value between 0 and 20000.")
             return
-        if member not in ctx.guild.members:
+        if member.guild.id != ctx.guild.id:
             await ctx.reply("That user is not in this server.")
             return
         try:
@@ -3317,7 +3321,6 @@ def attach_commands(bot, deps):
     @bot.command(name="startpolling")
     @is_admin_or_has_role()
     async def start_polling(ctx, selector: str = None):
-        channel = ctx.channel
         guild_id = ctx.guild.id
         selector_token = str(selector or "").strip().lower()
         if selector_token and selector_token != "next" and not selector_token.isdigit():
@@ -3329,7 +3332,7 @@ def attach_commands(bot, deps):
             polling_tasks.pop(guild_id, None)
             existing_task = None
         if existing_task is not None and not selector_token:
-            await channel.send(
+            await ctx.send(
                 "Polling is already running for this server. Use `!startpolling next` "
                 "or provide a match ID to switch matches."
             )
@@ -3358,18 +3361,18 @@ def attach_commands(bot, deps):
         if not match:
             if selector_token == "next":
                 baseline_text = f" after `{baseline_match_id}`" if baseline_match_id else ""
-                await channel.send(f"No newer live match was found{baseline_text} for the bound league.")
+                await ctx.send(f"No newer live match was found{baseline_text} for the bound league.")
             elif selector_token:
-                await channel.send(
+                await ctx.send(
                     f"Match `{selector_token}` is not currently being broadcast for the bound league."
                 )
             else:
-                await channel.send("No live match found for the bound league.")
+                await ctx.send("No live match found for the bound league.")
             return
 
         match_id = match.get("match_id")
         if existing_task is not None and str(previous_match_id) == str(match_id):
-            await channel.send(f"Polling is already running for match ID `{match_id}`.")
+            await ctx.send(f"Polling is already running for match ID `{match_id}`.")
             return
 
         if existing_task is not None:
@@ -3401,7 +3404,7 @@ def attach_commands(bot, deps):
             )
         except Exception as exc:
             print(f"[startpolling] Failed to update RSVP match ID to {match_id}: {exc}")
-        await channel.send(
+        await ctx.send(
             f"Started match polling for match ID `{match_id}` in guild {ctx.guild.name}. "
             "The live match embed will appear after 30 seconds."
         )
@@ -3445,20 +3448,19 @@ def attach_commands(bot, deps):
     @bot.command(name="randompoll")
     @is_admin_or_has_role()
     async def random_poll(ctx):
-        channel = ctx.channel
         match = await fetch_live_match_for_guild(ctx.guild.id, random_mode=True)
         if match:
             match_id = match.get("match_id")
             if ctx.guild.id not in polling_tasks:
                 active_match_ids[ctx.guild.id] = match_id
                 polling_tasks[ctx.guild.id] = asyncio.create_task(poll_live_match(match_id, ctx.guild, random_mode=True))
-                await channel.send(f"Started random match polling for match ID {match_id} in guild {ctx.guild.name}")
+                await ctx.send(f"Started random match polling for match ID {match_id} in guild {ctx.guild.name}")
                 random_polling_flags[ctx.guild.id] = True
                 match_tracking_start_times[ctx.guild.id] = time.time()
             else:
-                await channel.send("Polling is already running for this server.")
+                await ctx.send("Polling is already running for this server.")
         else:
-            await channel.send("No valid random live match found.")
+            await ctx.send("No valid random live match found.")
     @random_poll.error
     async def random_poll_error(ctx, error):
         if isinstance(error, commands.CheckFailure):
@@ -3636,9 +3638,18 @@ def attach_commands(bot, deps):
         new_ctx = await bot.get_context(proxy_msg, cls=commands.Context)
         if not new_ctx.command:
             return await ctx.reply(f"Unknown command in `pose`: `{raw.split()[0]}`")
+        if new_ctx.command is ctx.command:
+            return await ctx.reply("You can't pose a `pose` command.")
+        if ctx.interaction:
+            # The slash invocation has no user-authored message to reply to.
+            new_ctx.reply = new_ctx.send
         # Let discord.py run checks and error handlers normally
         try:
             await bot.invoke(new_ctx)
+            if ctx.interaction:
+                ctx.command_failed = new_ctx.command_failed
+                result = "Could not run" if new_ctx.command_failed else "Ran"
+                await ctx.reply(f"{result} `{new_ctx.command.name}` as {member.display_name}.")
         except commands.CheckFailure as e:
             # Re-dispatch so your existing on_command_error shows the usual message
             bot.dispatch("command_error", new_ctx, e)

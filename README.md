@@ -173,7 +173,10 @@ FeederBot/
 
 ## Commands
 
-Below is the current command set reflected in `commands.py`.
+Type `/` in a server and select FeederBot to browse commands, read their descriptions and fill in their options.
+For example, `/startrsvp` asks for an Eastern start time, a game count and optional notes.
+The text commands below also work with the server's configured prefix (default `!`), including aliases such as
+`!money` for `!balance`. Use `/balance` in the slash picker. The help menu is available through the text prefix.
 
 ### General commands
 - `!cfg <steam_id> [@user] [--force]` — link Steam ID and fetch estimated MMR
