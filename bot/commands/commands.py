@@ -2329,15 +2329,6 @@ def attach_commands(bot, deps):
             description=f"Regular inhouse separation list for **{ctx.guild.name}**",
             color=discord.Color.blurple(),
         )
-        if not pairs:
-            embed.add_field(
-                name="Pairs",
-                value="No separated player pairs have been configured.",
-                inline=False,
-            )
-            await ctx.reply(embed=embed)
-            return
-
         def display_name_for(user_id, pair):
             member = ctx.guild.get_member(int(user_id)) if str(user_id).isdigit() else None
             if member:
@@ -2345,7 +2336,7 @@ def attach_commands(bot, deps):
             return str((pair.get("names") or {}).get(str(user_id)) or "Unknown member")
 
         lines = []
-        for index, pair in enumerate(pairs, start=1):
+        for index, pair in enumerate(pairs or [], start=1):
             first_id, second_id = pair["user_ids"]
             if verbose:
                 first_name = discord.utils.escape_markdown(display_name_for(first_id, pair))
@@ -2358,14 +2349,17 @@ def attach_commands(bot, deps):
                 lines.append(f"{index}. `{first_id}` <-> `{second_id}`")
         embed.add_field(
             name="Pairs",
-            value=truncate_embed_field("\n".join(lines)),
+            value=truncate_embed_field("\n".join(lines)) if lines else "No separated player pairs have been configured.",
             inline=False,
         )
-        footer = f"{len(pairs)} separated pair(s)"
-        if not verbose:
-            footer += " • Use --verbose for names"
-        embed.set_footer(text=footer)
-        await ctx.reply(embed=embed)
+        if pairs:
+            footer = f"{len(pairs)} separated pair(s)"
+            if not verbose:
+                footer += " • Use --verbose for names"
+            embed.set_footer(text=footer)
+        message = await ctx.reply(embed=embed)
+        elapsed = (discord.utils.utcnow() - ctx.message.created_at).total_seconds()
+        await message.delete(delay=max(0, 120 - elapsed))
     @separated_players.error
     async def separated_players_error(ctx, error):
         if isinstance(error, commands.CheckFailure):
